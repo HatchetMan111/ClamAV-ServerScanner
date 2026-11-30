@@ -8,6 +8,25 @@ alles läuft in einem Proxmox-LXC-Container.
 - **Frontend:** React + Vite (Build liegt in `dist/`, wird vom Backend serviert)
 - **Web-UI-Port:** 8780 (Bind `0.0.0.0`)
 
+## Voraussetzungen (wichtig)
+
+Diese App ist **nur die Weboberfläche** — sie enthält **keinen** Virenscanner.
+Sie braucht zwingend eine **bereits laufende clamd-Instanz** (die „erste Instanz",
+z. B. der ClamAV-LXC, bei uns **CT 120**), die das eigentliche Scannen übernimmt.
+
+- **clamd erreichbar** unter `CLAMD_HOST:CLAMD_PORT` (Standard `10.120.1.138:3310`).
+- clamd muss **INSTREAM** erlauben (Standard) und für große Dateien passend
+  konfiguriert sein (siehe „Große Dateien").
+- Prüfen auf dem clamd-Host:
+  ```bash
+  clamdscan --version        # clamd installiert & erreichbar
+  ss -tlnp | grep 3310       # lauscht auf Port 3310
+  ```
+
+Wenn noch **kein** clamd existiert: zuerst die ClamAV-Instanz anlegen
+(Proxmox-Community-Script „ClamAV"), dann diesen Scanner installieren.
+Ohne erreichbaren clamd zeigt die UI „Daemon offline" und Scans schlagen fehl.
+
 ## Installation (Einzeiler auf dem Proxmox-Host)
 
 ```bash
@@ -59,7 +78,14 @@ ssh root@<proxmox> 'pct stop <CTID> && pct destroy <CTID>'
 Die App streamt ohne Komplett-Puffern. Die Obergrenze setzt **clamd**:
 `StreamMaxLength` / `MaxFileSize` / `MaxScanSize` in `/etc/clamav/clamd.conf`
 (Standard 25M) müssen ≥ der gewünschten Dateigröße sein, danach
-`systemctl restart clamav-daemon`. Sehr große Archive brauchen RAM.
+`systemctl restart clamav-daemon`.
+
+**RAM beachten:** clamd braucht für große Scans viel Speicher (Archive werden
+bis `MaxScanSize` expandiert). Bei zu wenig RAM wird clamd überlastet und kann
+im Extremfall den ganzen Proxmox-Host blockieren. Faustregel: **RAM ≥ 2× der
+größten gescannten Datei** (z. B. CT 120 mit 6–8 GB für ~1-GB-Dateien).
+„Unbekannter Fehler" in der UI bedeutet: clamd hat nicht (leer) geantwortet —
+meist Überlastung / zu wenig RAM.
 
 ## Sicherheit
 
