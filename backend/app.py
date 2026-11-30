@@ -86,6 +86,10 @@ def scan_stream(fp) -> dict:
                 break
             buf += part
     answer = buf.decode(errors="replace").strip("\x00").strip()
+    if not answer:
+        # clamd hat die Verbindung ohne Antwort geschlossen -> meist Überlastung/RAM
+        return {"status": "error",
+                "detail": "clamd hat nicht geantwortet (überlastet / zu wenig RAM)"}
     detail = answer[len("stream:"):].strip() if answer.startswith("stream:") else answer
     if detail == "OK":
         return {"status": "clean", "detail": "Keine Bedrohung erkannt"}
