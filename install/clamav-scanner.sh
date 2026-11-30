@@ -6,7 +6,7 @@
 # mit einem bereits laufenden clamd-Daemon (INSTREAM).
 #
 # Einzeiler:
-#   bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/ClamAV-Scanner/main/install/clamav-scanner.sh)"
+#   bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/ClamAV-ServerScanner/main/install/clamav-scanner.sh)"
 set -euo pipefail
 
 # ------------------- Konfiguration (Env überschreibbar) --------------------
@@ -20,7 +20,7 @@ DISK="${DISK:-8}"
 STORAGE="${STORAGE:-local-lvm}"           # Thin-Pool, nie die Root-Platte
 BRIDGE="${BRIDGE:-vmbr0}"
 TEMPLATE_BASE="debian-13-standard"
-REPO_URL="${REPO_URL:-https://github.com/HatchetMan111/ClamAV-Scanner.git}"
+REPO_URL="${REPO_URL:-https://github.com/HatchetMan111/ClamAV-ServerScanner.git}"
 CLAMD_HOST="${CLAMD_HOST:-10.120.1.138}"
 CLAMD_PORT="${CLAMD_PORT:-3310}"
 SCANNER_USER="${SCANNER_USER:-admin}"
@@ -106,7 +106,7 @@ set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 APP_DIR=/opt/clamav-scanner
 apt-get update -qq
-apt-get install -y -qq python3-venv python3-pip git ca-certificates curl
+apt-get install -y -qq --no-install-recommends python3-venv python3-pip git ca-certificates curl
 if [ -d "\$APP_DIR/.git" ]; then
   git -C "\$APP_DIR" pull --ff-only
 else

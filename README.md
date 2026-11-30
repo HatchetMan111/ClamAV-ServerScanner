@@ -11,7 +11,7 @@ alles läuft in einem Proxmox-LXC-Container.
 ## Installation (Einzeiler auf dem Proxmox-Host)
 
 ```bash
-bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/ClamAV-Scanner/main/install/clamav-scanner.sh)"
+bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/ClamAV-ServerScanner/main/install/clamav-scanner.sh)"
 ```
 
 Der Installer erstellt selbstständig eine unprivilegierte Debian-13-LXC auf dem
@@ -24,7 +24,7 @@ Service-Status, HTTP-Check und die finale URL ausgegeben.
 ```bash
 CTID=130 CT_HOSTNAME=scanner MEMORY=2048 DISK=8 \
 CLAMD_HOST=10.120.1.138 SCANNER_USER=admin SCANNER_PASS=geheim \
-bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/ClamAV-Scanner/main/install/clamav-scanner.sh)"
+bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/ClamAV-ServerScanner/main/install/clamav-scanner.sh)"
 ```
 
 | Variable        | Standard                     | Bedeutung                          |
