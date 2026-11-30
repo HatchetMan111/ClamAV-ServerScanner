@@ -34,6 +34,19 @@ msg()  { printf '%s==>%s %s\n' "$GRN" "$NC" "$*" | tee -a "$LOG"; }
 warn() { printf '%s[!]%s %s\n' "$YEL" "$NC" "$*" | tee -a "$LOG"; }
 err()  { printf '%s[x]%s %s\n' "$RED" "$NC" "$*" | tee -a "$LOG" >&2; }
 
+# Zeichnet eine hübsche Box um die übergebenen Zeilen (Inhalt ASCII halten).
+box() {
+  local width=62 line inner pad
+  printf '%s\n' "╭$(printf '─%.0s' $(seq 1 $width))╮"
+  for line in "$@"; do
+    inner=" $line"
+    pad=$(( width - ${#inner} ))
+    [ "$pad" -lt 0 ] && pad=0
+    printf '│%-*s│\n' "$width" "$inner"
+  done
+  printf '%s\n' "╰$(printf '─%.0s' $(seq 1 $width))╯"
+}
+
 on_error() {
   local code=$? line=$1
   printf '\n%s==== INSTALLATION FEHLGESCHLAGEN ====%s\n' "$RED" "$NC"
@@ -88,7 +101,7 @@ else
     --nameserver "1.1.1.1 9.9.9.9" \
     --unprivileged 1 --features nesting=0 \
     --onboot 1 \
-    --description "ClamAV Scanner (Web-UI fuer clamd ${CLAMD_HOST}:${CLAMD_PORT})" 2>&1 | tee -a "$LOG"
+    --description "ClamAV Scanner (Web-UI fuer clamd ${CLAMD_HOST}:${CLAMD_PORT})" >> "$LOG" 2>&1
 fi
 
 # ------------------- Start + Netz -----------------------------------------
@@ -141,21 +154,33 @@ systemctl enable clamav-scanner >/dev/null 2>&1 || true
 systemctl restart clamav-scanner
 SETUP
 msg "Installiere App im Container (apt, venv, pip, systemd) …"
-pct push "$CTID" "$TMP/setup.sh" /root/setup.sh 2>&1 | tee -a "$LOG"
-pct exec "$CTID" -- bash /root/setup.sh 2>&1 | tee -a "$LOG"
+pct push "$CTID" "$TMP/setup.sh" /root/setup.sh >> "$LOG" 2>&1
+pct exec "$CTID" -- bash /root/setup.sh >> "$LOG" 2>&1
 rm -rf "$TMP"
 # ------------------- Verifikation -----------------------------------------
 msg "Verifikation (Service + HTTP) …"
 ACTIVE="$(pct exec "$CTID" -- systemctl is-active clamav-scanner 2>/dev/null || true)"
 IP="$(pct exec "$CTID" -- sh -c "ip -4 addr show eth0 | awk '/inet /{print \$2}' | cut -d/ -f1" 2>/dev/null || true)"
 HTTP="$(pct exec "$CTID" -- sh -c "curl -s -o /dev/null -w '%{http_code}' http://localhost:${APP_PORT}/" 2>/dev/null || echo 000)"
-printf '\n  Service:        %s\n  Container-IP:   %s\n  HTTP %s -> %s\n' \
-  "$ACTIVE" "$IP" "$APP_PORT" "$HTTP" | tee -a "$LOG"
+BACKEND_JSON="$(pct exec "$CTID" -- sh -c "curl -s -u '${SCANNER_USER}:${SCANNER_PASS}' http://localhost:${APP_PORT}/api/status" 2>/dev/null || true)"
+if printf '%s' "$BACKEND_JSON" | grep -q '"online":true'; then BACKEND_STATE="online"; else BACKEND_STATE="offline"; fi
 
 if [ "$ACTIVE" = "active" ] && { [ "$HTTP" = "200" ] || [ "$HTTP" = "401" ]; }; then
-  msg "Fertig! Web-UI erreichbar unter: http://${IP}:${APP_PORT}"
-  printf '  Login: %s / %s\n' "$SCANNER_USER" "$SCANNER_PASS" | tee -a "$LOG"
+  URL="http://${IP}:${APP_PORT}"
+  printf '\n'
+  box \
+    "ClamAV Scanner ist bereit!" \
+    "" \
+    "Web-UI     : ${URL}" \
+    "Login      : ${SCANNER_USER} / ${SCANNER_PASS}" \
+    "Container  : CT ${CTID} (${CT_HOSTNAME})  -  ${IP}" \
+    "Backend    : clamd ${CLAMD_HOST}:${CLAMD_PORT}  [${BACKEND_STATE}]" \
+    "" \
+    "Details    : ${LOG}"
+  printf '  %sFertig.%s Viel Spass mit deinem Virenscanner.\n\n' "$GRN" "$NC"
+  printf 'SUCCESS: %s | %s/%s | CT %s | backend %s\n' \
+    "$URL" "$SCANNER_USER" "$SCANNER_PASS" "$CTID" "$BACKEND_STATE" >> "$LOG"
 else
-  err "Verifikation fehlgeschlagen (Service='$ACTIVE', HTTP='$HTTP'). Vollständiges Log: $LOG"
+  err "Verifikation fehlgeschlagen (Service='$ACTIVE', HTTP='$HTTP'). Vollständiges Log: ${LOG}"
   exit 1
 fi
