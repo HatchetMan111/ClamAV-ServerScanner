@@ -1,38 +1,81 @@
 #!/usr/bin/env python3
 """ClamAV Scanner — FastAPI-Backend.
 
-Stellt eine Web-UI bereit, um Dateien über einen bereits laufenden clamd-Daemon
-(INSTREAM-Protokoll) scannen zu lassen. Die gebauten React-Assets aus ../dist
-werden mitserviert. Keine zweite Virenscanner-Instanz nötig.
+Web-UI, um Dateien über einen clamd-Daemon (INSTREAM-Protokoll) scannen zu
+lassen. Die clamd-Backends lassen sich direkt in der UI verwalten (hinzufügen,
+Standard auswählen, löschen); die gebauten React-Assets aus ../dist werden
+mitserviert.
 """
 import base64
 import hmac
+import json
 import os
 import socket
 import struct
+import threading
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import FastAPI, File, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
-CLAMD_HOST = os.environ.get("CLAMD_HOST", "10.120.1.138")
-CLAMD_PORT = int(os.environ.get("CLAMD_PORT", "3310"))
-MAX_FILE_MB = int(os.environ.get("MAX_FILE_MB", "0"))      # 0 = unbegrenzt
+# 0 = unbegrenztes Upload-Limit
+MAX_FILE_MB = int(os.environ.get("MAX_FILE_MB", "0"))
 HISTORY_MAX = int(os.environ.get("HISTORY_MAX", "50"))
 SCANNER_USER = os.environ.get("SCANNER_USER", "")
 SCANNER_PASS = os.environ.get("SCANNER_PASS", "")
 
+# Seed aus Env (nur beim ersten Start, wenn noch keine Backends-Datei existiert)
+SEED_HOST = os.environ.get("CLAMD_HOST", "")
+SEED_PORT = int(os.environ.get("CLAMD_PORT", "3310"))
+
+BACKENDS_FILE = Path(os.environ.get("BACKENDS_FILE", "/etc/clamav-scanner/backends.json"))
 DIST_DIR = Path(__file__).resolve().parent.parent / "dist"
 
 app = FastAPI(title="ClamAV Scanner", docs_url=None, redoc_url=None)
 HISTORY: list[dict] = []
+_LOCK = threading.Lock()
 
 
+# ----------------------------- Backends ------------------------------------
+def _load_backends() -> dict:
+    if BACKENDS_FILE.is_file():
+        try:
+            return json.loads(BACKENDS_FILE.read_text())
+        except (OSError, ValueError):
+            pass
+    if SEED_HOST:
+        return {"default": "b1", "backends": [
+            {"id": "b1", "name": "Standard", "host": SEED_HOST, "port": SEED_PORT}]}
+    return {"default": None, "backends": []}
+
+
+def _save_backends(data: dict) -> None:
+    BACKENDS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    BACKENDS_FILE.write_text(json.dumps(data, indent=2))
+
+
+BACKENDS = _load_backends()
+
+
+def _get_backend(bid: str | None) -> dict | None:
+    for b in BACKENDS["backends"]:
+        if b["id"] == bid:
+            return b
+    return None
+
+
+def _default_backend() -> dict | None:
+    return _get_backend(BACKENDS.get("default")) or (
+        BACKENDS["backends"][0] if BACKENDS["backends"] else None)
+
+
+# ----------------------------- Auth ----------------------------------------
 @app.middleware("http")
 async def basic_auth(request: Request, call_next):
-    """Basic-Auth, sofern SCANNER_USER/SCANNER_PASS gesetzt sind."""
     if SCANNER_USER or SCANNER_PASS:
         header = request.headers.get("authorization", "")
         ok = False
@@ -49,8 +92,9 @@ async def basic_auth(request: Request, call_next):
     return await call_next(request)
 
 
-def _simple_command(cmd: bytes) -> str:
-    with socket.create_connection((CLAMD_HOST, CLAMD_PORT), timeout=15) as s:
+# ----------------------------- clamd ---------------------------------------
+def _simple_command(host: str, port: int, cmd: bytes) -> str:
+    with socket.create_connection((host, port), timeout=15) as s:
         s.sendall(cmd + b"\x00")
         buf = b""
         while True:
@@ -61,17 +105,17 @@ def _simple_command(cmd: bytes) -> str:
     return buf.decode(errors="replace").strip("\x00").strip()
 
 
-def clamd_status() -> dict:
+def clamd_status(host: str, port: int) -> dict:
     try:
-        return {"online": _simple_command(b"zPING") == "PONG",
-                "version": _simple_command(b"zVERSION")}
+        return {"online": _simple_command(host, port, b"zPING") == "PONG",
+                "version": _simple_command(host, port, b"zVERSION")}
     except OSError:
         return {"online": False, "version": ""}
 
 
-def scan_stream(fp) -> dict:
+def scan_stream(fp, host: str, port: int) -> dict:
     """Streamt ein dateiartiges Objekt in 1-MB-Blöcken per INSTREAM an clamd."""
-    with socket.create_connection((CLAMD_HOST, CLAMD_PORT), timeout=600) as s:
+    with socket.create_connection((host, port), timeout=600) as s:
         s.sendall(b"zINSTREAM\x00")
         while True:
             chunk = fp.read(1024 * 1024)
@@ -87,7 +131,6 @@ def scan_stream(fp) -> dict:
             buf += part
     answer = buf.decode(errors="replace").strip("\x00").strip()
     if not answer:
-        # clamd hat die Verbindung ohne Antwort geschlossen -> meist Überlastung/RAM
         return {"status": "error",
                 "detail": "clamd hat nicht geantwortet (überlastet / zu wenig RAM)"}
     detail = answer[len("stream:"):].strip() if answer.startswith("stream:") else answer
@@ -103,9 +146,64 @@ def _add_history(entry: dict) -> None:
     del HISTORY[HISTORY_MAX:]
 
 
+# ----------------------------- API -----------------------------------------
+@app.get("/api/backends")
+def api_backends():
+    out = []
+    for b in BACKENDS["backends"]:
+        st = clamd_status(b["host"], b["port"])
+        out.append({**b, "default": b["id"] == BACKENDS.get("default"), **st})
+    return JSONResponse({"backends": out, "default": BACKENDS.get("default")})
+
+
+class BackendIn(BaseModel):
+    name: str = ""
+    host: str
+    port: int = 3310
+
+
+@app.post("/api/backends")
+def api_add_backend(b: BackendIn):
+    bid = "b" + uuid.uuid4().hex[:8]
+    entry = {"id": bid, "name": b.name or f"{b.host}:{b.port}",
+             "host": b.host, "port": b.port}
+    with _LOCK:
+        BACKENDS["backends"].append(entry)
+        if BACKENDS.get("default") is None:
+            BACKENDS["default"] = bid
+        _save_backends(BACKENDS)
+    return JSONResponse({"ok": True, "id": bid})
+
+
+@app.delete("/api/backends/{bid}")
+def api_del_backend(bid: str):
+    with _LOCK:
+        BACKENDS["backends"] = [x for x in BACKENDS["backends"] if x["id"] != bid]
+        if BACKENDS.get("default") == bid:
+            BACKENDS["default"] = BACKENDS["backends"][0]["id"] if BACKENDS["backends"] else None
+        _save_backends(BACKENDS)
+    return JSONResponse({"ok": True})
+
+
+class DefaultIn(BaseModel):
+    id: str
+
+
+@app.post("/api/backends/default")
+def api_set_default(d: DefaultIn):
+    if not _get_backend(d.id):
+        return JSONResponse({"error": "Backend nicht gefunden"}, status_code=404)
+    with _LOCK:
+        BACKENDS["default"] = d.id
+        _save_backends(BACKENDS)
+    return JSONResponse({"ok": True})
+
+
 @app.get("/api/status")
 def api_status():
-    return JSONResponse(clamd_status())
+    b = _default_backend()
+    return JSONResponse(clamd_status(b["host"], b["port"]) if b
+                        else {"online": False, "version": ""})
 
 
 @app.get("/api/history")
@@ -115,6 +213,9 @@ def api_history():
 
 @app.post("/api/scan")
 def api_scan(files: list[UploadFile] = File(...)):
+    backend = _default_backend()
+    if not backend:
+        return JSONResponse({"error": "Kein clamd-Backend konfiguriert — bitte in der UI hinzufügen"}, status_code=400)
     if not files:
         return JSONResponse({"error": "Keine Datei empfangen"}, status_code=400)
     results = []
@@ -123,9 +224,9 @@ def api_scan(files: list[UploadFile] = File(...)):
         size = f.file.tell()
         f.file.seek(0)
         try:
-            res = scan_stream(f.file)
+            res = scan_stream(f.file, backend["host"], backend["port"])
         except OSError as exc:
-            res = {"status": "error", "detail": f"Daemon nicht erreichbar: {exc}"}
+            res = {"status": "error", "detail": f"clamd nicht erreichbar: {exc}"}
         entry = {
             "name": f.filename,
             "size": size,
@@ -138,7 +239,7 @@ def api_scan(files: list[UploadFile] = File(...)):
     return JSONResponse({"results": results})
 
 
-# --- Statische React-Assets (dist) -----------------------------------------
+# ----------------------------- Frontend ------------------------------------
 if (DIST_DIR / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=DIST_DIR / "assets"), name="assets")
 

@@ -21,7 +21,7 @@ STORAGE="${STORAGE:-local-lvm}"           # Thin-Pool, nie die Root-Platte
 BRIDGE="${BRIDGE:-vmbr0}"
 TEMPLATE_BASE="debian-13-standard"
 REPO_URL="${REPO_URL:-https://github.com/HatchetMan111/ClamAV-ServerScanner.git}"
-CLAMD_HOST="${CLAMD_HOST:-10.120.1.138}"
+CLAMD_HOST="${CLAMD_HOST:-}"              # optionaler Seed; sonst in der UI hinzufuegen
 CLAMD_PORT="${CLAMD_PORT:-3310}"
 SCANNER_USER="${SCANNER_USER:-admin}"
 SCANNER_PASS="${SCANNER_PASS:-}"
@@ -101,7 +101,7 @@ else
     --nameserver "1.1.1.1 9.9.9.9" \
     --unprivileged 1 --features nesting=0 \
     --onboot 1 \
-    --description "ClamAV Scanner (Web-UI fuer clamd ${CLAMD_HOST}:${CLAMD_PORT})" >> "$LOG" 2>&1
+    --description "ClamAV Scanner (Web-UI fuer einen clamd-Daemon)" >> "$LOG" 2>&1
 fi
 
 # ------------------- Start + Netz -----------------------------------------
@@ -118,6 +118,7 @@ cat > "$TMP/setup.sh" <<SETUP
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 APP_DIR=/opt/clamav-scanner
+mkdir -p /etc/clamav-scanner
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends python3-venv python3-pip git ca-certificates curl
 if [ -d "\$APP_DIR/.git" ]; then
@@ -167,6 +168,11 @@ if printf '%s' "$BACKEND_JSON" | grep -q '"online":true'; then BACKEND_STATE="on
 
 if [ "$ACTIVE" = "active" ] && { [ "$HTTP" = "200" ] || [ "$HTTP" = "401" ]; }; then
   URL="http://${IP}:${APP_PORT}"
+  if [ -n "$CLAMD_HOST" ]; then
+    BACKEND_LINE="Backend    : clamd ${CLAMD_HOST}:${CLAMD_PORT}  [${BACKEND_STATE}]"
+  else
+    BACKEND_LINE="Backend    : in der UI hinzufuegen (Button 'Backends')"
+  fi
   printf '\n'
   box \
     "ClamAV Scanner ist bereit!" \
@@ -174,12 +180,12 @@ if [ "$ACTIVE" = "active" ] && { [ "$HTTP" = "200" ] || [ "$HTTP" = "401" ]; }; 
     "Web-UI     : ${URL}" \
     "Login      : ${SCANNER_USER} / ${SCANNER_PASS}" \
     "Container  : CT ${CTID} (${CT_HOSTNAME})  -  ${IP}" \
-    "Backend    : clamd ${CLAMD_HOST}:${CLAMD_PORT}  [${BACKEND_STATE}]" \
+    "${BACKEND_LINE}" \
     "" \
     "Details    : ${LOG}"
   printf '  %sFertig.%s Viel Spass mit deinem Virenscanner.\n\n' "$GRN" "$NC"
-  printf 'SUCCESS: %s | %s/%s | CT %s | backend %s\n' \
-    "$URL" "$SCANNER_USER" "$SCANNER_PASS" "$CTID" "$BACKEND_STATE" >> "$LOG"
+  printf 'SUCCESS: %s | %s/%s | CT %s\n' \
+    "$URL" "$SCANNER_USER" "$SCANNER_PASS" "$CTID" >> "$LOG"
 else
   err "Verifikation fehlgeschlagen (Service='$ACTIVE', HTTP='$HTTP'). Vollständiges Log: ${LOG}"
   exit 1
