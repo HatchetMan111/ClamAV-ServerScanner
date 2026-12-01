@@ -115,7 +115,7 @@ def clamd_status(host: str, port: int) -> dict:
 
 def scan_stream(fp, host: str, port: int) -> dict:
     """Streamt ein dateiartiges Objekt in 1-MB-Blöcken per INSTREAM an clamd."""
-    with socket.create_connection((host, port), timeout=600) as s:
+    with socket.create_connection((host, port), timeout=1800) as s:
         s.sendall(b"zINSTREAM\x00")
         while True:
             chunk = fp.read(1024 * 1024)
